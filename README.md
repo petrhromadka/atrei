@@ -396,7 +396,8 @@ LLM providers, budgets and notification channels are configured at runtime throu
   redacted — front it with your own relay/tunnel and keep the API on loopback); Docker daemon
   access is root-equivalent on the host; agent runs execute in the process that started them;
   `sqlmap` safe modes, TLS certificate inspection, read-only MCP integrations and memory/notification
-  UI are not part of 1.0 (the memory notes panel came later). Release artifacts are unsigned and checksummed.
+  UI are not part of 1.0 (the memory notes panel came later). Release artifacts are unsigned and
+  checksummed.
 
 See [docs/SECURITY.md](docs/SECURITY.md), [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) and
 [docs/SECURITY_SELF_TEST.md](docs/SECURITY_SELF_TEST.md).
