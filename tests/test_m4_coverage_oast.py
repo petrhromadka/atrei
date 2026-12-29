@@ -308,6 +308,33 @@ def test_import_openapi_most_specific_servers_wins(
         }
 
 
+def test_coverage_prefers_literal_path_over_template(
+    db_env: tuple[Settings, sessionmaker[Session]],
+) -> None:
+    settings, factory = db_env
+    paths = {"/users/me": {"get": {}}, "/users/{id}": {"get": {}, "delete": {}}}
+    with factory() as db:
+        engagement = engagement_row(db)
+        import_openapi_spec(db, engagement.id, json.dumps({"openapi": "3.0.3", "paths": paths}))
+        for method in ("GET", "DELETE"):
+            store_evidence(
+                db,
+                evidence_dir=settings.evidence_dir,
+                engagement_id=engagement.id,
+                kind="http_exchange",
+                title=f"{method} me",
+                content="x",
+                details={"url": "http://example.com/users/me", "method": method},
+            )
+        entries = build_coverage(db, engagement.id)["entries"]
+        assert {(e["method"], e["path"]): e["status"] for e in entries} == {
+            ("GET", "/users/me"): "tested",
+            ("GET", "/users/{id}"): "gap",
+            # No literal DELETE operation exists, so the template still matches.
+            ("DELETE", "/users/{id}"): "tested",
+        }
+
+
 # --------------------------------------------------------------------------- coverage API
 
 

@@ -52,6 +52,27 @@ def _template_regex(path: str) -> re.Pattern[str]:
     return re.compile("^" + escaped + "/?$")
 
 
+def _matching_entries(
+    ledger: dict[tuple[str, str], dict[str, Any]], path: str, method: str | None = None
+) -> list[dict[str, Any]]:
+    """Ledger entries an observed ``path`` counts towards.
+
+    As in OpenAPI, a literal spec path (``/users/me``) takes precedence over a templated one
+    (``/users/{id}``), so a request for the former does not mark the latter as tested.
+    """
+    matches = [
+        entry
+        for entry in ledger.values()
+        if (method is None or entry["method"] == method) and entry["_matcher"].match(path)
+    ]
+    literal = [
+        entry
+        for entry in matches
+        if entry["source"] == "openapi" and not _TEMPLATE_PARAM.search(entry["path"])
+    ]
+    return literal or matches
+
+
 def _path_from_url(url: str) -> str | None:
     try:
         parts = urlsplit(url)
@@ -256,17 +277,11 @@ def build_coverage(db: Session, engagement_id: str) -> dict[str, Any]:
             "max_severity": None,
         }
     for method, path in discovered:
-        matched = any(
-            entry["method"] == method and entry["_matcher"].match(path) for entry in ledger.values()
-        )
-        if matched:
-            for entry in ledger.values():
-                if entry["method"] == method and entry["_matcher"].match(path):
-                    entry["discovered"] = True
-            continue
-        key = (method, path)
-        if key not in ledger:
-            ledger[key] = {
+        matched = _matching_entries(ledger, path, method)
+        for entry in matched:
+            entry["discovered"] = True
+        if not matched:
+            ledger[(method, path)] = {
                 "method": method,
                 "path": path,
                 "source": "observed",
@@ -288,14 +303,11 @@ def build_coverage(db: Session, engagement_id: str) -> dict[str, Any]:
         if asset_path is not None:
             finding_paths.append((finding, asset_path))
 
-    for entry in ledger.values():
-        matcher: re.Pattern[str] = entry["_matcher"]
-        for method, path in tested:
-            if method == entry["method"] and matcher.match(path):
-                entry["evidence_count"] += 1
-        for finding, path in finding_paths:
-            if not matcher.match(path):
-                continue
+    for method, path in tested:
+        for entry in _matching_entries(ledger, path, method):
+            entry["evidence_count"] += 1
+    for finding, path in finding_paths:
+        for entry in _matching_entries(ledger, path):
             entry["finding_count"] += 1
             if finding.status == "verified":
                 entry["verified_findings"] += 1
@@ -305,6 +317,7 @@ def build_coverage(db: Session, engagement_id: str) -> dict[str, Any]:
                 current, 99
             ):
                 entry["max_severity"] = severity
+    for entry in ledger.values():
         entry["status"] = (
             "tested" if entry["evidence_count"] > 0 or entry["finding_count"] > 0 else "gap"
         )
