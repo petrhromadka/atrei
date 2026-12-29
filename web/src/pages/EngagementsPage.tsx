@@ -463,7 +463,7 @@ export function EngagementsPage({
                   <span className="detail-sub">{t("engagements.deleteNote")}</span>
                 </div>
 
-                {notesId === engagement.id && <EngagementNotes engagement={engagement} />}
+                {notesId === engagement.id && <EngagementNotes engagementId={engagement.id} />}
               </article>
             );
           })}

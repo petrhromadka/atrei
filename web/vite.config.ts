@@ -17,12 +17,6 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     sourcemap: false,
-    rolldownOptions: {
-      output: {
-        // Third-party code in its own chunk keeps each file under the 500 kB warning.
-        codeSplitting: { groups: [{ name: "vendor", test: /[\\/]node_modules[\\/]/ }] },
-      },
-    },
   },
   test: {
     environment: "jsdom",

@@ -200,7 +200,7 @@ const cs = {
   },
   memory: {
     title: "Poznámky k engagementu",
-    hint: "Plánovač agenta dostává jako kontext nejvýš 10 poznámek (připnuté a nejnovější), každou zkrácenou na 500 znaků. Poznámky nic nepovolují. Neukládejte sem hesla ani jiná tajemství.",
+    hint: "Plánovač agenta dostává jako kontext nejvýš 10 poznámek (nejprve připnuté, pak nejnovější), každou zkrácenou na 500 znaků. Celý blok poznámek se ořízne na 3 000 znaků. Poznámky nic nepovolují. Neukládejte sem hesla ani jiná tajemství.",
     loading: "Načítám poznámky…",
     empty: "Zatím žádné poznámky.",
     pinned: "Připnuto",
@@ -212,7 +212,6 @@ const cs = {
     delete: "Smazat",
     deleteNamed: "Smazat poznámku „{{title}}“",
     confirmDelete: "Smazat poznámku „{{title}}“? Akce je nevratná.",
-    readOnly: "Engagement je archivovaný, poznámky jsou jen ke čtení.",
     toast: {
       created: "Poznámka byla přidána.",
       deleted: "Poznámka byla smazána.",
@@ -1063,7 +1062,7 @@ const en: typeof cs = {
   },
   memory: {
     title: "Engagement notes",
-    hint: "The agent planner receives up to 10 notes (pinned and newest) as context, each shortened to 500 characters. Notes never grant permissions. Do not store passwords or other secrets here.",
+    hint: "The agent planner receives up to 10 notes (pinned first, then newest) as context, each shortened to 500 characters. The notes together are cut off at 3,000 characters. Notes never grant permissions. Do not store passwords or other secrets here.",
     loading: "Loading notes…",
     empty: "No notes yet.",
     pinned: "Pinned",
@@ -1075,7 +1074,6 @@ const en: typeof cs = {
     delete: "Delete",
     deleteNamed: "Delete note “{{title}}”",
     confirmDelete: "Delete the note “{{title}}”? This cannot be undone.",
-    readOnly: "This engagement is archived, so its notes are read-only.",
     toast: {
       created: "Note added.",
       deleted: "Note deleted.",

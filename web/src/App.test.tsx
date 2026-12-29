@@ -637,26 +637,6 @@ describe("engagement notes", () => {
       expect(panel.queryByText("The /health banner is expected.")).not.toBeInTheDocument(),
     );
   });
-
-  it("keeps notes of an archived engagement read-only", async () => {
-    const user = userEvent.setup();
-    window.location.hash = "#/engagements";
-    mockFetch(
-      baseHandlers({
-        "GET /api/v1/engagements": () => ({
-          body: { items: [engagementFixture({ id: "eng-1", status: "archived" })], total: 1 },
-        }),
-        "GET /api/v1/engagements/eng-1/memories": () => ({ body: { items: [note], total: 1 } }),
-      }),
-    );
-
-    renderApp();
-    await user.click(await screen.findByRole("button", { name: "Notes" }));
-    const panel = within(await screen.findByRole("region", { name: "Engagement notes" }));
-    expect(await panel.findByText("The /health banner is expected.")).toBeInTheDocument();
-    expect(panel.queryByRole("button", { name: /Delete/ })).toBeNull();
-    expect(panel.queryByRole("button", { name: "Add note" })).toBeNull();
-  });
 });
 
 describe("recon runs", () => {
