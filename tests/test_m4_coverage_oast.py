@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from atrei.api.deps import CSRF_HEADER
 from atrei.config import Settings
-from atrei.db.models import Evidence, Finding, OastToken, utcnow
+from atrei.db.models import ApiEndpoint, Evidence, Finding, OastToken, utcnow
 from atrei.services.coverage import (
     CoverageError,
     CoverageNotFound,
@@ -89,8 +89,6 @@ def test_import_openapi_json_and_yaml_upsert(
         assert first == {"imported": 6, "endpoints_total": 6, "spec_version": "3.0.3"}
         rows = db.scalars(select(Finding)).all()
         assert rows == []
-        from atrei.db.models import ApiEndpoint
-
         endpoints = {(row.method, row.path): row for row in db.scalars(select(ApiEndpoint)).all()}
         assert set(endpoints) == {
             ("GET", "/"),
@@ -272,6 +270,14 @@ def test_coverage_ledger_merges_spec_evidence_and_findings(
             "/v2/users",
         ),
         ([{"url": "/v1"}, {"url": "/v2"}], "/v1/users"),
+        ([{"url": "api.example.com"}], "/users"),
+        ([{"url": "api.example.com/v1"}], "/v1/users"),
+        ([{"url": "localhost/api"}], "/api/users"),
+        ([{"url": "localhost:8000/api"}], "/api/users"),
+        ([{"url": "backend:8080"}], "/users"),
+        ([{"url": "127.0.0.1/api"}], "/api/users"),
+        ([{"url": "v1"}], "/v1/users"),
+        ([{"url": "v1.0"}], "/v1.0/users"),
     ],
 )
 def test_import_openapi_prefixes_server_base_path(
@@ -306,6 +312,60 @@ def test_import_openapi_most_specific_servers_wins(
             ("GET", "/files/b"),
             ("PUT", "/up/b"),
         }
+
+
+def test_reimport_moves_unprefixed_rows_under_server_base(
+    db_env: tuple[Settings, sessionmaker[Session]],
+) -> None:
+    _settings, factory = db_env
+    unprefixed = {"openapi": "3.0.3", "paths": {"/users": {"get": {}}, "/ping": {"get": {}}}}
+    prefixed = {
+        "openapi": "3.0.3",
+        "servers": [{"url": "/v1"}],
+        "paths": {
+            "/users": {"get": {}},
+            "/ping": {"get": {}},
+            "/status": {"servers": [{"url": "/"}], "get": {}},
+        },
+    }
+    with factory() as db:
+        engagement = engagement_row(db)
+        import_openapi_spec(db, engagement.id, json.dumps(unprefixed))
+        before = {row.path: row.id for row in db.scalars(select(ApiEndpoint)).all()}
+
+        result = import_openapi_spec(db, engagement.id, json.dumps(prefixed))
+
+        assert result["imported"] == 1 and result["endpoints_total"] == 3
+        after = {row.path: row.id for row in db.scalars(select(ApiEndpoint)).all()}
+        assert set(after) == {"/v1/users", "/v1/ping", "/status"}
+        assert after["/v1/users"] == before["/users"]
+        assert after["/v1/ping"] == before["/ping"]
+
+
+def test_reimport_keeps_unprefixed_row_the_new_spec_still_declares(
+    db_env: tuple[Settings, sessionmaker[Session]],
+) -> None:
+    _settings, factory = db_env
+    unprefixed = {"openapi": "3.0.3", "paths": {"/users": {"get": {}, "post": {}}}}
+    prefixed = {
+        "openapi": "3.0.3",
+        "servers": [{"url": "/v1"}],
+        "paths": {
+            "/users": {"get": {}, "post": {}},
+            "/users/": {"servers": [{"url": "/"}], "get": {}},
+        },
+    }
+    with factory() as db:
+        engagement = engagement_row(db)
+        import_openapi_spec(db, engagement.id, json.dumps(unprefixed))
+        before = {(r.method, r.path): r.id for r in db.scalars(select(ApiEndpoint)).all()}
+
+        import_openapi_spec(db, engagement.id, json.dumps(prefixed))
+
+        after = {(r.method, r.path): r.id for r in db.scalars(select(ApiEndpoint)).all()}
+        assert set(after) == {("GET", "/users"), ("GET", "/v1/users"), ("POST", "/v1/users")}
+        assert after[("GET", "/users")] == before[("GET", "/users")]
+        assert after[("POST", "/v1/users")] == before[("POST", "/users")]
 
 
 def test_coverage_prefers_literal_path_over_template(

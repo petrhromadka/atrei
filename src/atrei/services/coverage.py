@@ -26,6 +26,9 @@ MAX_SPEC_BYTES = 2_000_000
 MAX_PARAMETERS = 50
 _TEMPLATE_PARAM = re.compile(r"\{[^/}]+\}")
 _PLACEHOLDER = "__ATREI_PATH_PARAM__"
+_SCHEMELESS_HOST = re.compile(
+    r"localhost|[^/]+:\d+|(\d{1,3}\.){3}\d{1,3}|([\w-]+\.)+[A-Za-z]{2,}"
+)
 
 
 class CoverageError(ValueError):
@@ -104,6 +107,8 @@ def _server_base_path(servers: Any) -> str:
         for name, variable in variables.items():
             if isinstance(variable, dict) and "default" in variable:
                 url = url.replace(f"{{{name}}}", str(variable["default"]))
+    if _SCHEMELESS_HOST.fullmatch(url.split("/", 1)[0]):
+        url = "//" + url
     try:
         path = urlsplit(url).path
     except ValueError:
@@ -173,6 +178,7 @@ def import_openapi_spec(
                 {
                     "method": method.upper(),
                     "path": path,
+                    "unprefixed_path": _normalise_path(raw_path),
                     "operation_id": str(operation.get("operationId") or "")[:200] or None,
                     "summary": str(operation.get("summary") or "")[:512],
                     "auth_required": auth_required,
@@ -192,10 +198,18 @@ def import_openapi_spec(
             select(ApiEndpoint).where(ApiEndpoint.engagement_id == engagement_id)
         ).all()
     }
+    declared = {(entry["method"], entry["path"]) for entry in parsed}
     imported = 0
     for entry in parsed:
         key = (entry["method"], entry["path"])
         row = existing.get(key)
+        if row is None:
+            old_key = (entry["method"], entry["unprefixed_path"])
+            old_row = existing.get(old_key)
+            if old_row is not None and old_row.source == "openapi" and old_key not in declared:
+                row = existing.pop(old_key)
+                row.path = entry["path"]
+                existing[key] = row
         if row is None:
             row = ApiEndpoint(
                 engagement_id=engagement_id, method=entry["method"], path=entry["path"]
