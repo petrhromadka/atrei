@@ -316,7 +316,7 @@ def test_coverage_prefers_literal_path_over_template(
     with factory() as db:
         engagement = engagement_row(db)
         import_openapi_spec(db, engagement.id, json.dumps({"openapi": "3.0.3", "paths": paths}))
-        for method in ("GET", "DELETE"):
+        for method in ("GET", "DELETE", "POST"):
             store_evidence(
                 db,
                 evidence_dir=settings.evidence_dir,
@@ -326,12 +326,23 @@ def test_coverage_prefers_literal_path_over_template(
                 content="x",
                 details={"url": "http://example.com/users/me", "method": method},
             )
+        create_or_update_finding(
+            db,
+            engagement_id=engagement.id,
+            title="Own profile leaks data",
+            severity="low",
+            category="exposure",
+            asset="http://example.com/users/me",
+            proof_requirement="http_exchange",
+        )
         entries = build_coverage(db, engagement.id)["entries"]
-        assert {(e["method"], e["path"]): e["status"] for e in entries} == {
-            ("GET", "/users/me"): "tested",
-            ("GET", "/users/{id}"): "gap",
+        assert {(e["method"], e["path"]): (e["status"], e["finding_count"]) for e in entries} == {
+            ("GET", "/users/me"): ("tested", 1),
+            ("GET", "/users/{id}"): ("gap", 0),
             # No literal DELETE operation exists, so the template still matches.
-            ("DELETE", "/users/{id}"): "tested",
+            ("DELETE", "/users/{id}"): ("tested", 1),
+            # A method the spec lacks keeps its own observed entry.
+            ("POST", "/users/me"): ("tested", 1),
         }
 
 

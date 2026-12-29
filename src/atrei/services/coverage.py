@@ -58,19 +58,28 @@ def _matching_entries(
     """Ledger entries an observed ``path`` counts towards.
 
     As in OpenAPI, a literal spec path (``/users/me``) takes precedence over a templated one
-    (``/users/{id}``), so a request for the former does not mark the latter as tested.
+    (``/users/{id}``) of the same method, so a request for the former does not mark the latter
+    as tested.
     """
     matches = [
         entry
         for entry in ledger.values()
         if (method is None or entry["method"] == method) and entry["_matcher"].match(path)
     ]
-    literal = [
-        entry
+    literal_methods = {
+        entry["method"]
         for entry in matches
         if entry["source"] == "openapi" and not _TEMPLATE_PARAM.search(entry["path"])
+    }
+    return [
+        entry
+        for entry in matches
+        if not (
+            entry["source"] == "openapi"
+            and entry["method"] in literal_methods
+            and _TEMPLATE_PARAM.search(entry["path"])
+        )
     ]
-    return literal or matches
 
 
 def _path_from_url(url: str) -> str | None:
