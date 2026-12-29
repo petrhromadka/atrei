@@ -26,9 +26,7 @@ MAX_SPEC_BYTES = 2_000_000
 MAX_PARAMETERS = 50
 _TEMPLATE_PARAM = re.compile(r"\{[^/}]+\}")
 _PLACEHOLDER = "__ATREI_PATH_PARAM__"
-_SCHEMELESS_HOST = re.compile(
-    r"localhost|[^/]+:\d+|(\d{1,3}\.){3}\d{1,3}|([\w-]+\.)+[A-Za-z]{2,}"
-)
+_SCHEMELESS_HOST = re.compile(r"localhost|[^/]+:\d+|(\d{1,3}\.){3}\d{1,3}|([\w-]+\.)+[A-Za-z]{2,}")
 
 
 class CoverageError(ValueError):
