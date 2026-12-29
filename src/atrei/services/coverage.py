@@ -60,6 +60,29 @@ def _path_from_url(url: str) -> str | None:
     return _normalise_path(parts.path or "/")
 
 
+def _server_base_path(servers: Any) -> str:
+    """Path prefix of the first OpenAPI Server Object, with variables set to their defaults.
+
+    Operation paths are relative to the server URL (``https://host/v1`` + ``/users``), while
+    captured evidence carries the full request path.
+    """
+    if not isinstance(servers, list) or not servers or not isinstance(servers[0], dict):
+        return ""
+    url = str(servers[0].get("url") or "")
+    variables = servers[0].get("variables")
+    if isinstance(variables, dict):
+        for name, variable in variables.items():
+            if isinstance(variable, dict) and "default" in variable:
+                url = url.replace(f"{{{name}}}", str(variable["default"]))
+    try:
+        path = urlsplit(url).path
+    except ValueError:
+        return ""
+    # A relative URL such as "v1" or "./v1" is still a path prefix.
+    segments = [segment for segment in path.split("/") if segment not in {"", "."}]
+    return "/" + "/".join(segments) if segments else ""
+
+
 def import_openapi_spec(
     db: Session, engagement_id: str, content: str, *, actor: str = ""
 ) -> dict[str, Any]:
@@ -90,15 +113,15 @@ def import_openapi_spec(
     for raw_path, item in paths.items():
         if not isinstance(item, dict) or not isinstance(raw_path, str):
             continue
-        path = _normalise_path(raw_path)
-        if not path.startswith("/") or len(path) > 512:
-            continue
         raw_common = item.get("parameters")
         common_parameters: list[Any] = raw_common if isinstance(raw_common, list) else []
         for method in HTTP_METHODS:
             operation = item.get(method)
             if not isinstance(operation, dict):
                 continue
+            # The most specific "servers" wins: operation, then path item, then document.
+            servers = operation.get("servers") or item.get("servers") or document.get("servers")
+            path = _normalise_path(_server_base_path(servers) + _normalise_path(raw_path))
             parameters: list[str] = []
             raw_op = operation.get("parameters")
             op_parameters: list[Any] = raw_op if isinstance(raw_op, list) else []

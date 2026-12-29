@@ -267,7 +267,8 @@ flowchart LR
 
 - **Coverage ledger**: import an OpenAPI 3.x document (JSON/YAML, offline, ≤ 2 MB, ≤ 500
   operations) via the console Coverage panel, `POST /api/v1/engagements/{id}/api-spec` or
-  `atrei coverage import`; the ledger merges spec endpoints with paths observed in evidence
+  `atrei coverage import`; endpoint paths include the base path of the spec's first `servers`
+  URL, and the ledger merges them with paths observed in evidence
   (`http_exchange`, `crawl_result`, `nuclei_match`, path-template matching `/users/{id}` ↔
   `/users/42`) and marks each endpoint `tested` or `gap` with evidence/finding counts, max severity
   and coverage percentage.

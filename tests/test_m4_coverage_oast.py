@@ -253,6 +253,61 @@ def test_coverage_ledger_merges_spec_evidence_and_findings(
             build_coverage(db, "missing")
 
 
+@pytest.mark.parametrize(
+    ("servers", "expected"),
+    [
+        ([{"url": "https://api.example.com/v1"}], "/v1/users"),
+        ([{"url": "/api/v3/"}], "/api/v3/users"),
+        ([{"url": "./v1"}], "/v1/users"),
+        ([{"url": "https://api.example.com"}], "/users"),
+        ([{"url": "/"}], "/users"),
+        ([], "/users"),
+        (
+            [
+                {
+                    "url": "{scheme}://api.example.com/{base}",
+                    "variables": {"scheme": {"default": "https"}, "base": {"default": "v2"}},
+                }
+            ],
+            "/v2/users",
+        ),
+        ([{"url": "/v1"}, {"url": "/v2"}], "/v1/users"),
+    ],
+)
+def test_import_openapi_prefixes_server_base_path(
+    db_env: tuple[Settings, sessionmaker[Session]], servers: list[Any], expected: str
+) -> None:
+    _settings, factory = db_env
+    document = {"openapi": "3.0.3", "servers": servers, "paths": {"/users": {"get": {}}}}
+    with factory() as db:
+        engagement = engagement_row(db)
+        import_openapi_spec(db, engagement.id, json.dumps(document))
+        assert [e["path"] for e in build_coverage(db, engagement.id)["entries"]] == [expected]
+
+
+def test_import_openapi_most_specific_servers_wins(
+    db_env: tuple[Settings, sessionmaker[Session]],
+) -> None:
+    _settings, factory = db_env
+    document = {
+        "openapi": "3.0.3",
+        "servers": [{"url": "/v1"}],
+        "paths": {
+            "/a": {"get": {}},
+            "/b": {"servers": [{"url": "/files"}], "get": {}, "put": {"servers": [{"url": "/up"}]}},
+        },
+    }
+    with factory() as db:
+        engagement = engagement_row(db)
+        import_openapi_spec(db, engagement.id, json.dumps(document))
+        entries = build_coverage(db, engagement.id)["entries"]
+        assert {(e["method"], e["path"]) for e in entries} == {
+            ("GET", "/v1/a"),
+            ("GET", "/files/b"),
+            ("PUT", "/up/b"),
+        }
+
+
 # --------------------------------------------------------------------------- coverage API
 
 
