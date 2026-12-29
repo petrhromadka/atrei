@@ -178,7 +178,6 @@ def import_openapi_spec(
                 {
                     "method": method.upper(),
                     "path": path,
-                    "unprefixed_path": _normalise_path(raw_path),
                     "operation_id": str(operation.get("operationId") or "")[:200] or None,
                     "summary": str(operation.get("summary") or "")[:512],
                     "auth_required": auth_required,
@@ -198,18 +197,10 @@ def import_openapi_spec(
             select(ApiEndpoint).where(ApiEndpoint.engagement_id == engagement_id)
         ).all()
     }
-    declared = {(entry["method"], entry["path"]) for entry in parsed}
     imported = 0
     for entry in parsed:
         key = (entry["method"], entry["path"])
         row = existing.get(key)
-        if row is None:
-            old_key = (entry["method"], entry["unprefixed_path"])
-            old_row = existing.get(old_key)
-            if old_row is not None and old_row.source == "openapi" and old_key not in declared:
-                row = existing.pop(old_key)
-                row.path = entry["path"]
-                existing[key] = row
         if row is None:
             row = ApiEndpoint(
                 engagement_id=engagement_id, method=entry["method"], path=entry["path"]
