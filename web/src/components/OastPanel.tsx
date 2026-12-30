@@ -3,38 +3,16 @@ import { AlertTriangle, Copy, FileText, Plus, Radio } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 
-import { evidenceApi, oastApi } from "../lib/endpoints";
+import { oastApi } from "../lib/endpoints";
 import { errorText } from "../lib/errors";
 import { formatDateTime, formatTime } from "../lib/format";
 import { useLanguage } from "../lib/hooks";
 import type { OastToken } from "../lib/types";
+import { EvidenceContent } from "./EvidenceContent";
 import { useToast } from "./Toast";
 
 const TTL_HOURS = [1, 24, 72, 168];
 const POLL_MS = 5000;
-
-function CallbackEvidence({ evidenceId }: { evidenceId: string }) {
-  const { t } = useTranslation();
-  const content = useQuery({
-    queryKey: ["evidence-content", evidenceId],
-    queryFn: () => evidenceApi.content(evidenceId),
-    retry: false,
-    staleTime: 0,
-    gcTime: 0,
-  });
-
-  return (
-    <div className="evidence-content">
-      {content.isLoading && <p className="hint">{t("findingsPage.evidence.loading")}</p>}
-      {content.isError && (
-        <p className="form-error" role="alert">
-          {errorText(content.error, t, "findingsPage.evidence.loadError")}
-        </p>
-      )}
-      {content.data && <pre className="output-pre">{content.data.content}</pre>}
-    </div>
-  );
-}
 
 function TokenCard({ token }: { token: OastToken }) {
   const { t } = useTranslation();
@@ -73,7 +51,7 @@ function TokenCard({ token }: { token: OastToken }) {
       <p className="hint">
         {t("findingsPage.oast.meta", {
           expires: formatDateTime(token.expires_at, language),
-          author: token.created_by || "—",
+          author: token.created_by || "-",
           total: token.callback_count,
         })}
       </p>
@@ -106,7 +84,7 @@ function TokenCard({ token }: { token: OastToken }) {
                       {t(open ? "findingsPage.oast.hide" : "findingsPage.oast.view")}
                     </button>
                   </div>
-                  {open && <CallbackEvidence evidenceId={callback.evidence_id} />}
+                  {open && <EvidenceContent evidenceId={callback.evidence_id} />}
                 </li>
               );
             })}
