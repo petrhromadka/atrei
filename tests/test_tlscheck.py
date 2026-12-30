@@ -1,0 +1,425 @@
+"""TLS certificate check: target validation, policy gates, sandbox probe and findings."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import importlib.util
+import json
+import socket
+import ssl
+import threading
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from cryptography.x509.oid import NameOID
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
+
+from atrei.config import Settings
+from atrei.db.models import Evidence, Finding
+from atrei.policy.engine import PolicyEngine
+from atrei.services.analyzers import analyze_run
+from atrei.services.runs import RunConflict, plan_run, task_output_paths
+from atrei.tools.catalog import build_invocation, parse_output
+from atrei.tools.tls import assess, parse_probe_output
+from tests.factories import engagement_row, run_with_task
+
+PROBE_PATH = Path(__file__).resolve().parents[1] / "docker" / "worker" / "tlscheck.py"
+
+
+def _certificate(
+    *,
+    common_name: str = "example.com",
+    dns_names: tuple[str, ...] = ("example.com",),
+    key: Any = None,
+    days_before: int = 10,
+    days_after: int = 365,
+) -> tuple[bytes, Any]:
+    key = key or ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+    now = datetime.now(UTC)
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=days_before))
+        .not_valid_after(now + timedelta(days=days_after))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.DNSName(value) for value in dns_names]),
+            critical=False,
+        )
+    )
+    certificate = builder.sign(key, hashes.SHA256())
+    return certificate.public_bytes(serialization.Encoding.DER), key
+
+
+def _probe_output(
+    der: bytes,
+    *,
+    host: str = "example.com",
+    trusted: bool | None = True,
+    code: int | None = 0,
+    protocols: dict[str, str] | None = None,
+) -> str:
+    return json.dumps(
+        {
+            "host": host,
+            "port": 443,
+            "certificate": base64.b64encode(der).decode("ascii"),
+            "negotiated": {"version": "TLSv1.3", "cipher": "TLS_AES_256_GCM_SHA384"},
+            "verification": {"trusted": trusted, "code": code, "message": "reason"},
+            "protocols": protocols or {"TLSv1": "rejected", "TLSv1.2": "accepted"},
+        }
+    )
+
+
+def _issues(stdout: str) -> list[str]:
+    return [issue.key for issue in assess(parse_probe_output(stdout))]
+
+
+# --------------------------------------------------------------------------- invocation
+
+
+@pytest.mark.parametrize(
+    ("target", "host", "port"),
+    [
+        ("Example.COM", "example.com", "443"),
+        ("example.com:8443", "example.com", "8443"),
+        ("https://example.com/path?q=1", "example.com", "443"),
+        ("https://example.com:8443/", "example.com", "8443"),
+        ("10.20.0.5", "10.20.0.5", "443"),
+        ("[2001:db8::1]:8443", "2001:db8::1", "8443"),
+    ],
+)
+def test_invocation_is_fixed_and_target_always_carries_the_port(
+    target: str, host: str, port: str
+) -> None:
+    invocation = build_invocation("tlscheck", target, gateway_ip="172.30.0.2", rate_limit_rps=5)
+    assert invocation.argv == [
+        "tlscheck",
+        "--proxy",
+        "172.30.0.2:3128",
+        "--host",
+        host,
+        "--port",
+        port,
+    ]
+    rendered = f"[{host}]" if ":" in host else host
+    assert invocation.target == f"{rendered}:{port}"
+    # The canonical target is what gets stored as the finding asset and re-used by retest.
+    again = build_invocation(
+        "tlscheck", invocation.target, gateway_ip="172.30.0.2", rate_limit_rps=5
+    )
+    assert again.argv == invocation.argv
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "",
+        "http://example.com/",
+        "ftp://example.com/",
+        "example.com/path",
+        "user@example.com",
+        "https://user:pw@example.com/",
+        "example.com:0",
+        "example.com:443\r\nX-Injected: 1",
+        "--proxy",
+        "exa_mple!.com",
+    ],
+)
+def test_invocation_rejects_unsuitable_targets(target: str) -> None:
+    with pytest.raises(ValueError):
+        build_invocation("tlscheck", target, gateway_ip="172.30.0.2", rate_limit_rps=5)
+
+
+# --------------------------------------------------------------------------- policy and scope
+
+
+def _plan(engagement: Any, target: str) -> Any:
+    return plan_run(engagement, tools=["tlscheck"], targets=[target], policy_engine=PolicyEngine())
+
+
+def test_in_scope_check_is_planned(db_env: tuple[Settings, sessionmaker[Session]]) -> None:
+    _, factory = db_env
+    with factory() as db:
+        engagement = engagement_row(db, allowed_tools=["tlscheck"])
+        for target in ("example.com", "api.lab.test:8080", "10.20.0.7"):
+            assert [task.tool for task in _plan(engagement, target).tasks] == ["tlscheck"]
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "other.example.org",  # out of scope
+        "example.com:8443",  # port not allowed by the engagement
+        "169.254.169.254",  # cloud metadata
+        "192.168.1.1",  # IP outside the in-scope ranges
+    ],
+)
+def test_out_of_scope_check_is_denied(
+    db_env: tuple[Settings, sessionmaker[Session]], target: str
+) -> None:
+    _, factory = db_env
+    with factory() as db:
+        engagement = engagement_row(db, allowed_tools=["tlscheck"])
+        with pytest.raises(ValueError, match="policy does not allow"):
+            _plan(engagement, target)
+
+
+def test_check_needs_tool_permission_active_checks_and_active_engagement(
+    db_env: tuple[Settings, sessionmaker[Session]],
+) -> None:
+    _, factory = db_env
+    with factory() as db:
+        with pytest.raises(ValueError, match="not enabled"):
+            _plan(engagement_row(db, allowed_tools=["curl"]), "example.com")
+        passive_only = engagement_row(db, allowed_tools=["tlscheck"], allow_active_checks=False)
+        with pytest.raises(ValueError, match="policy does not allow"):
+            _plan(passive_only, "example.com")
+        with pytest.raises(RunConflict):
+            _plan(engagement_row(db, status="paused", allowed_tools=["tlscheck"]), "example.com")
+
+
+# --------------------------------------------------------------------------- assessment
+
+
+def test_healthy_certificate_has_no_issues() -> None:
+    der, _ = _certificate()
+    assert _issues(_probe_output(der)) == []
+
+
+def test_date_and_trust_problems() -> None:
+    expiring, _ = _certificate(days_after=10)
+    assert _issues(_probe_output(expiring)) == ["expiring"]
+    future, _ = _certificate(days_before=-5)
+    assert _issues(_probe_output(future, trusted=False, code=9)) == [
+        "not-yet-valid",
+        "self-signed",
+    ]
+
+    expired, _ = _certificate(days_before=100, days_after=-1)
+    result = parse_probe_output(_probe_output(expired, trusted=False, code=10))
+    result["certificate"]["self_signed"] = False
+    # The leaf's own expiry explains the failed verification: no second finding.
+    assert [issue.key for issue in assess(result)] == ["expired"]
+    result["verification"]["code"] = 20
+    assert [issue.key for issue in assess(result)] == ["expired", "untrusted-chain"]
+
+    current = parse_probe_output(_probe_output(_certificate()[0], trusted=False, code=10))
+    current["certificate"]["self_signed"] = False
+    # An expired intermediate is a chain problem even though the leaf is fine.
+    assert [issue.key for issue in assess(current)] == ["untrusted-chain"]
+    current["verification"]["trusted"] = None
+    assert assess(current) == []
+
+
+def test_key_signature_and_protocol_problems() -> None:
+    weak_key = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+    der, _ = _certificate(key=weak_key)
+    result = parse_probe_output(
+        _probe_output(
+            der,
+            protocols={"TLSv1": "accepted", "TLSv1.1": "accepted", "TLSv1.2": "accepted"},
+        )
+    )
+    result["certificate"]["signature_hash"] = "sha1"
+    issues = assess(result)
+    assert [issue.key for issue in issues] == ["weak-key", "weak-signature", "obsolete-protocol"]
+    assert "TLS 1.0 and TLS 1.1" in issues[-1].description
+
+
+@pytest.mark.parametrize(
+    ("host", "names", "matches"),
+    [
+        ("example.com", ("example.com",), True),
+        ("api.example.com", ("*.example.com",), True),
+        ("example.com", ("*.example.com",), False),
+        ("a.b.example.com", ("*.example.com",), False),
+        ("example.com", ("*.com",), False),
+        ("example.com", ("other.test",), False),
+        ("10.20.0.5", ("10.20.0.5",), False),  # an IP needs an IP SAN, not a DNS one
+    ],
+)
+def test_hostname_matching(host: str, names: tuple[str, ...], matches: bool) -> None:
+    der, _ = _certificate(dns_names=names)
+    result = parse_probe_output(_probe_output(der, host=host))
+    assert result["certificate"]["hostname_match"] is matches
+    assert ("hostname-mismatch" in [issue.key for issue in assess(result)]) is not matches
+
+
+def test_probe_output_is_parsed_defensively() -> None:
+    for garbage in ("", "not json", "[]", '{"host": "x"}', '{"host":"x","port":1,"certificate":1}'):
+        assert parse_output("tlscheck", garbage) == {}
+    broken = parse_probe_output(_probe_output(b"not a certificate"))
+    assert broken["certificate_error"] and "certificate" not in broken
+    assert assess(broken) == []
+
+    der, _ = _certificate(common_name="evil\x1b[31m\nname")
+    subject = parse_probe_output(_probe_output(der))["certificate"]["subject"]
+    assert "\x1b" not in subject and "\n" not in subject
+
+
+# --------------------------------------------------------------------------- findings
+
+
+def test_run_analysis_creates_verified_deduplicated_findings(
+    db_env: tuple[Settings, sessionmaker[Session]],
+) -> None:
+    settings, factory = db_env
+    der, _ = _certificate(dns_names=("other.test",), days_before=100, days_after=-1)
+    stdout = _probe_output(der, trusted=False, code=18, protocols={"TLSv1": "accepted"})
+    with factory() as db:
+        engagement = engagement_row(db, allowed_tools=["tlscheck"])
+        run, task = run_with_task(
+            db,
+            engagement,
+            tool="tlscheck",
+            target="example.com:443",
+            result=parse_output("tlscheck", stdout),
+        )
+        run_id, task_id = run.id, task.id
+    paths = task_output_paths(settings.runs_dir, run_id, task_id)
+    assert paths is not None
+    paths[0].parent.mkdir(parents=True, exist_ok=True)
+    paths[0].write_text(stdout, encoding="utf-8")
+
+    first = analyze_run(factory, settings, run_id)
+    second = analyze_run(factory, settings, run_id)
+    assert (first.findings_created, first.findings_verified) == (4, 4)
+    assert (second.findings_created, second.findings_updated) == (0, 4)
+    with factory() as db:
+        assert {row.kind for row in db.scalars(select(Evidence))} == {"tls_certificate"}
+        findings = {row.title: row for row in db.scalars(select(Finding))}
+        expired = findings["Expired TLS certificate"]
+        assert expired.status == "verified" and expired.severity == "medium"
+        assert expired.asset == "example.com:443" and expired.source_tool == "tlscheck"
+        assert findings["Obsolete TLS protocol version accepted"].severity == "low"
+        assert set(findings) == {
+            "Expired TLS certificate",
+            "Self-signed TLS certificate",
+            "TLS certificate does not match the host name",
+            "Obsolete TLS protocol version accepted",
+        }
+
+
+# --------------------------------------------------------------------------- sandbox probe
+
+
+@pytest.fixture(scope="module")
+def probe() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("atrei_tlscheck_probe", PROBE_PATH)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _pipe(source: socket.socket, sink: socket.socket) -> None:
+    with contextlib.suppress(OSError):
+        while data := source.recv(65536):
+            sink.sendall(data)
+    with contextlib.suppress(OSError):
+        sink.shutdown(socket.SHUT_WR)
+
+
+@contextlib.contextmanager
+def _serve(handler: Any) -> Iterator[int]:
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def accept() -> None:
+        while True:
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=handler, args=(connection,), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    try:
+        yield listener.getsockname()[1]
+    finally:
+        listener.close()
+
+
+def test_probe_reports_certificate_trust_and_protocols_through_connect(
+    probe: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    der, key = _certificate()
+    pem = x509.load_der_x509_certificate(der).public_bytes(serialization.Encoding.PEM)
+    (tmp_path / "server.pem").write_bytes(
+        pem
+        + key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(tmp_path / "server.pem")
+    requests: list[bytes] = []
+
+    def tls_server(connection: socket.socket) -> None:
+        with (
+            contextlib.suppress(OSError),
+            context.wrap_socket(connection, server_side=True) as tls,
+        ):
+            requests.append(tls.recv(1024))
+
+    with _serve(tls_server) as server_port:
+
+        def proxy(connection: socket.socket) -> None:
+            with connection:
+                head = b""
+                while b"\r\n\r\n" not in head:
+                    head += connection.recv(1024)
+                assert head.startswith(b"CONNECT example.com:443 HTTP/1.1\r\n")
+                with socket.create_connection(("127.0.0.1", server_port)) as upstream:
+                    connection.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    back = threading.Thread(target=_pipe, args=(upstream, connection), daemon=True)
+                    back.start()
+                    _pipe(connection, upstream)
+                    back.join(timeout=5)
+
+        with _serve(proxy) as proxy_port:
+            argv = ["--proxy", f"127.0.0.1:{proxy_port}", "--host", "example.com", "--port", "443"]
+            assert probe.main(argv) == 0
+
+    result = parse_probe_output(capsys.readouterr().out)
+    assert result["certificate"]["dns_names"] == ["example.com"]
+    assert result["verification"]["trusted"] is False
+    assert result["protocols"]["TLSv1.2"] == "accepted"
+    assert result["protocols"]["TLSv1.3"] == "accepted"
+    assert result["protocols"]["TLSv1"] == "rejected"
+    # Handshakes only: nothing was ever written through an established connection.
+    assert all(request == b"" for request in requests)
+
+
+def test_probe_fails_the_task_when_the_gateway_denies_the_tunnel(
+    probe: ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def deny(connection: socket.socket) -> None:
+        with connection:
+            connection.recv(1024)
+            connection.sendall(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n\r\n"
+                b'{"error":"blocked_by_atrei_gateway"}'
+            )
+
+    with _serve(deny) as proxy_port:
+        argv = ["--proxy", f"127.0.0.1:{proxy_port}", "--host", "example.com", "--port", "443"]
+        assert probe.main(argv) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "blocked_by_atrei_gateway" in captured.err

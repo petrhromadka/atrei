@@ -99,7 +99,7 @@ Detailed rationale: [ADR 0004](adr/0004-sandbox-egress-gateway.md).
 
 ### Tool catalog (`src/atrei/tools/catalog.py`) — implemented in M1
 
-Six baseline adapters with fixed argv builders (no shell interpolation; targets are passed after
+Baseline adapters with fixed argv builders (no shell interpolation; targets are passed after
 `--` or as distinct validated argv elements) and defensive output parsers:
 
 | Tool | Class | Target | Notes |
@@ -111,9 +111,17 @@ Six baseline adapters with fixed argv builders (no shell interpolation; targets 
 | `katana` | active check | URL | depth 1, bounded rate, no raw bodies, through the gateway proxy |
 | `nuclei` | active check | URL | bundled non-destructive templates only (`.env`, `.git/config`, directory listing); fixed GET probes via the gateway, no fuzzing/OAST/headless |
 | `subfinder` | passive | hostname | passive enumeration; only reaches configured public passive sources (empty by default, i.e. no egress) |
+| `tlscheck` | active check | host[:port] or `https://` URL | stdlib probe (`docker/worker/tlscheck.py`); each handshake is its own gateway `CONNECT` tunnel; the canonical target always carries the port (default 443) so the policy engine checks it |
 
-Every invocation carries the gateway proxy (`HTTP(S)_PROXY`, `-http-proxy`, `-proxy`, or the
-`nmap-proxied` wrapper) and the gateway IP as the worker's DNS server.
+Every invocation carries the gateway proxy (`HTTP(S)_PROXY`, `-http-proxy`, `-proxy`, `--proxy`, or
+the `nmap-proxied` wrapper) and the gateway IP as the worker's DNS server.
+
+`tlscheck` reports only what it saw: the leaf certificate (DER), the verdict of the worker's public
+trust store and which of TLS 1.0-1.3 the server accepts. `tools/tls.py` decodes the certificate
+offline and applies the deterministic rules; certificate fields are server-controlled, so they are
+stripped of control characters and length-capped, and finding text never quotes them. The gateway
+resolves the name itself and connects to one address per tunnel, so a host with several addresses
+is checked on the address the gateway picks.
 
 ### Evidence, findings and reports (`src/atrei/redaction.py`, `findings/`, `reports/`, `services/{evidence,findings,analyzers,reports}.py`) — implemented in M2
 
@@ -125,7 +133,7 @@ stored evidence; “verified” is gated by code, not by a model or a UI convent
   private keys, URL userinfo, secret query/JSON/`.env` assignments) and the applied rule labels are
   recorded. `GET /api/v1/evidence/{id}/verify` recomputes SHA-256 and size to detect tampering or
   missing blobs. Kinds: `http_exchange`, `nuclei_match`, `port_scan`, `crawl_result`, `tool_output`,
-  `manual_note`.
+  `manual_note`, `tls_certificate`.
 - **Run analysis** (`services/analyzers.py`) runs at run finalization (and stale-run recovery) on
   completed tasks only, never blocks finalization, and writes:
   - `curl` → `http_exchange` evidence + deterministic HTTP header/cookie findings (CSP, HSTS,
@@ -138,6 +146,7 @@ stored evidence; “verified” is gated by code, not by a model or a UI convent
     metadata, `.DS_Store`, `phpinfo.php`); these need an `http_exchange` proof and remain
     `needs_manual_verification` unless a `curl` exchange for the same URL was captured in the same
     run;
+  - `tlscheck` → `tls_certificate` evidence + certificate, trust and protocol findings;
   - `httpx`, `dig`, `subfinder` → `tool_output` evidence only.
 - **Findings**: title, description, remediation, severity, category, asset/parameter, CWE, CVSS
   v3.1 vector + computed base score (`findings/cvss.py`) or explicit score, CVSS v4.0 vector

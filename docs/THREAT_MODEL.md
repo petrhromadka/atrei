@@ -232,6 +232,11 @@ and M6 adds signed release artifacts). Tenant isolation does not exist: ATREI is
   callbacks (targets may call back from arbitrary addresses).
 - Coverage is only as complete as the imported OpenAPI spec and captured evidence; endpoints that
   appear in neither are not listed. `sqlmap` and TLS checks are not part of 1.0.
+- `tlscheck` (added after 1.0) is an active check limited to TLS handshakes through gateway
+  `CONNECT` tunnels: it lowers its own client security level to observe legacy servers, sends no
+  application data, and its certificate verification never affects how anything else connects.
+  It inspects one resolved address per tunnel and judges trust against the public CA store of the
+  worker image, so private CAs show as untrusted. Certificate contents are untrusted input.
 - Webhook payloads and endpoints are operator-supplied; webhook delivery does not retry and has
   no signature. Memory notes are trusted operator input rendered as prompt data (prompt injection
   through memory is contained by the deterministic policy/approval layer, like any other prompt
