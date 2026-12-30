@@ -27,8 +27,6 @@ import type {
   LLMProfile,
   LLMProfileCreate,
   LLMProfileList,
-  OastToken,
-  OastTokenList,
   PolicyCheckRequest,
   PolicyDecision,
   PolicyRulesResponse,
@@ -39,6 +37,8 @@ import type {
   RunStatus,
   TaskOutput,
   ToolCatalog,
+  OastToken,
+  OastTokenList,
 } from "./types";
 
 export const authApi = {

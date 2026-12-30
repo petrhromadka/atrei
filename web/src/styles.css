@@ -3586,8 +3586,6 @@ pre {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .reports-panel .panel-head,
-  .coverage-panel .panel-head,
   .oast-panel .panel-head {
     flex-direction: column;
     align-items: flex-start;
