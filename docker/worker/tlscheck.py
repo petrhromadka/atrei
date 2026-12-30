@@ -27,6 +27,10 @@ DEADLINE_SECONDS = 45.0
 RATE_LIMIT_PAUSE = 2.0
 MAX_HEADER = 16_384
 MAX_CERTIFICATE = 65_536
+# TLS handshake message types.
+SERVER_HELLO = 2
+CERTIFICATE = 11
+SERVER_HELLO_DONE = 14
 
 
 class TunnelError(Exception):
@@ -121,7 +125,19 @@ class Probe:
                     raise
             time.sleep(RATE_LIMIT_PAUSE)
 
-    def handshake(self, context: ssl.SSLContext) -> ssl.SSLSocket:
+    def handshake(self, context: ssl.SSLContext, received: dict[int, bytes]) -> ssl.SSLSocket:
+        """Handshake, keeping the server's handshake messages in ``received`` even on failure.
+
+        A TLS 1.0-1.2 server that demands a client certificate aborts only after it has agreed
+        the version and presented its own certificate.
+        """
+
+        def observe(_conn, direction, _version, content_type, message_type, data) -> None:
+            if direction == "read" and content_type == 22:  # handshake record
+                received[message_type] = bytes(data)
+
+        # The only standard-library view of a handshake that does not complete.
+        context._msg_callback = observe
         tunnel = self.tunnel()
         try:
             return context.wrap_socket(tunnel, server_hostname=_server_name(self.host))
@@ -130,10 +146,19 @@ class Probe:
             raise
 
     def certificate(self) -> dict[str, object]:
-        with self.handshake(_context(verify=False)) as tls:
-            der = tls.getpeercert(binary_form=True)
-            cipher = tls.cipher()
-            version = tls.version()
+        received: dict[int, bytes] = {}
+        cipher = version = None
+        try:
+            with self.handshake(_context(verify=False), received) as tls:
+                der = tls.getpeercert(binary_form=True)
+                cipher = tls.cipher()
+                version = tls.version()
+        except OSError:
+            message = received.get(CERTIFICATE)
+            if message is None:
+                raise
+            # Header (4), list length (3), then the leaf's length (3) and DER.
+            der = message[10 : 10 + int.from_bytes(message[7:10], "big")]
         if not der or len(der) > MAX_CERTIFICATE:
             raise ssl.SSLError("the server presented no usable certificate")
         return {
@@ -142,28 +167,34 @@ class Probe:
         }
 
     def verification(self) -> dict[str, object]:
+        received: dict[int, bytes] = {}
         try:
-            with self.handshake(_context(verify=True)):
-                return {"trusted": True, "code": 0, "message": "ok"}
+            with self.handshake(_context(verify=True), received):
+                pass
         except ssl.SSLCertVerificationError as exc:
             return {"trusted": False, "code": exc.verify_code, "message": exc.verify_message}
         except (OSError, TunnelError) as exc:
-            return {"trusted": None, "code": None, "message": str(exc)[:200]}
+            # The library reads past the server's certificate only once the chain has verified.
+            if SERVER_HELLO_DONE not in received:
+                return {"trusted": None, "code": None, "message": str(exc)[:200]}
+        return {"trusted": True, "code": 0, "message": "ok"}
 
     def protocol(self, name: str) -> str:
+        received: dict[int, bytes] = {}
         try:
-            context = _context(verify=False, version=ssl.TLSVersion[name])
-            with self.handshake(context):
+            version = ssl.TLSVersion[name]
+            with self.handshake(_context(verify=False, version=version), received):
                 return "accepted"
-        except (TunnelError, TimeoutError, ValueError):
+        except (TunnelError, ValueError):
             return "untested"
-        except ssl.SSLError as exc:
-            # The local library being unable to offer a version says nothing about the server.
-            return "untested" if exc.reason == "NO_PROTOCOLS_AVAILABLE" else "rejected"
-        except ConnectionError:
-            return "rejected"
-        except OSError:
-            return "untested"
+        except OSError as exc:
+            # Below TLS 1.3 the ServerHello names the agreed version after its 4-byte header.
+            if int.from_bytes(received.get(SERVER_HELLO, b"")[4:6], "big") == version:
+                return "accepted"
+            if isinstance(exc, ssl.SSLError):
+                # The local library being unable to offer a version says nothing about the server.
+                return "untested" if exc.reason == "NO_PROTOCOLS_AVAILABLE" else "rejected"
+            return "rejected" if isinstance(exc, ConnectionError) else "untested"
 
 
 def main(argv: list[str] | None = None) -> int:

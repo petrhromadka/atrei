@@ -365,11 +365,24 @@ def _serve(handler: Any) -> Iterator[int]:
         listener.close()
 
 
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")
+@pytest.mark.parametrize(
+    ("client_certificate", "minimum", "maximum", "accepted"),
+    [
+        (False, "TLSv1_2", "TLSv1_3", {"TLSv1.2", "TLSv1.3"}),
+        # Every handshake fails on the missing client certificate, after the server's flight.
+        (True, "TLSv1", "TLSv1_2", {"TLSv1", "TLSv1.1", "TLSv1.2"}),
+    ],
+)
 def test_probe_reports_certificate_trust_and_protocols_through_connect(
     probe: ModuleType,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
+    client_certificate: bool,
+    minimum: str,
+    maximum: str,
+    accepted: set[str],
 ) -> None:
     monkeypatch.setattr(probe, "RATE_LIMIT_PAUSE", 0.01)
     attempts = itertools.count(1)
@@ -384,8 +397,15 @@ def test_probe_reports_certificate_trust_and_protocols_through_connect(
         )
     )
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.set_ciphers("DEFAULT:@SECLEVEL=0")
+    context.minimum_version = ssl.TLSVersion[minimum]
+    context.maximum_version = ssl.TLSVersion[maximum]
     context.load_cert_chain(tmp_path / "server.pem")
+    if client_certificate:
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_verify_locations(tmp_path / "server.pem")
+        # Makes the probe's system trust store accept the lab certificate.
+        monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "server.pem"))
     requests: list[bytes] = []
 
     def tls_server(connection: socket.socket) -> None:
@@ -420,10 +440,11 @@ def test_probe_reports_certificate_trust_and_protocols_through_connect(
 
     result = parse_probe_output(capsys.readouterr().out)
     assert result["certificate"]["dns_names"] == ["example.com"]
-    assert result["verification"]["trusted"] is False
-    assert result["protocols"]["TLSv1.2"] == "accepted"
-    assert result["protocols"]["TLSv1.3"] == "accepted"
-    assert result["protocols"]["TLSv1"] == "rejected"
+    assert result["verification"]["trusted"] is client_certificate
+    assert result["protocols"] == {
+        name: "accepted" if name in accepted else "rejected"
+        for name in ("TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3")
+    }
     # Handshakes only: nothing was ever written through an established connection.
     assert all(request == b"" for request in requests)
 
