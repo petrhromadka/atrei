@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
 from atrei.policy.models import ActionClass
-from atrei.policy.scope import normalize_host, parse_target, try_parse_ip
+from atrei.policy.scope import host_port, normalize_host, parse_target, try_parse_ip
 from atrei.tools.tls import parse_probe_output
 
 _HOSTNAME_PATTERN = re.compile(
@@ -140,11 +140,6 @@ TOOL_SPECS: dict[str, ToolSpec] = {
 }
 
 
-def _host_port(host: str, port: int) -> str:
-    rendered = f"[{host}]" if ":" in host else host
-    return f"{rendered}:{port}"
-
-
 def target_url(target: str) -> str:
     """Validate and normalize a URL target (bare hosts default to ``http://host/``)."""
     raw = target.strip()
@@ -170,7 +165,7 @@ def target_url(target: str) -> str:
     parse_target(value)
     host = normalize_host(host_raw)
     netloc = (
-        _host_port(host, parts.port)
+        host_port(host, parts.port)
         if parts.port is not None
         else (f"[{host}]" if ":" in host else host)
     )
@@ -241,7 +236,7 @@ def build_invocation(
         raise ValueError(f"unknown tool '{tool}'")
     if not gateway_ip:
         raise ValueError("gateway address is required")
-    proxy_url = f"http://{_host_port(gateway_ip, gateway_port)}"
+    proxy_url = f"http://{host_port(gateway_ip, gateway_port)}"
     rate = max(1, int(rate_limit_rps))
 
     if tool == "curl":
@@ -388,14 +383,14 @@ def build_invocation(
         argv = [
             "tlscheck",
             "--proxy",
-            _host_port(gateway_ip, gateway_port),
+            host_port(gateway_ip, gateway_port),
             "--host",
             host,
             "--port",
             str(port),
         ]
         # The port is always explicit so that the policy engine checks it against the scope.
-        return ToolInvocation("tlscheck", argv, spec.timeout_seconds, _host_port(host, port))
+        return ToolInvocation("tlscheck", argv, spec.timeout_seconds, host_port(host, port))
     raise ValueError(f"tool '{tool}' has no adapter")
 
 

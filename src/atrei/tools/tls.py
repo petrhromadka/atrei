@@ -23,7 +23,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
 
-from atrei.policy.scope import try_parse_ip
+from atrei.policy.scope import host_port, try_parse_ip
 
 EXPIRY_WARNING = timedelta(days=30)
 MIN_RSA_BITS = 2048
@@ -208,7 +208,7 @@ def unchecked(result: Mapping[str, Any]) -> list[str]:
 def assess(result: Mapping[str, Any], *, now: datetime | None = None) -> list[TlsIssue]:
     """Turn a parsed probe result into TLS problems, most fundamental first."""
     now = now or datetime.now(UTC)
-    endpoint = f"{result.get('host')}:{result.get('port')}"
+    endpoint = host_port(str(result.get("host")), str(result.get("port")))
     issues: list[TlsIssue] = []
     certificate = result.get("certificate")
     if isinstance(certificate, dict):

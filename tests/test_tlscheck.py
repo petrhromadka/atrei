@@ -304,6 +304,14 @@ def test_ip_target_name_check_needs_an_ip_san(
         assert content["not_checked"] == ([reason] if name_not_checked else [])
 
 
+def test_ipv6_endpoint_is_bracketed_in_finding_text() -> None:
+    der, _ = _certificate(days_before=100, days_after=-1, ip_addresses=("2001:db8::2",))
+    stdout = _probe_output(der, host="2001:db8::1", protocols={"TLSv1": "accepted"})
+    issues = assess(parse_probe_output(stdout))
+    assert [issue.key for issue in issues] == ["expired", "hostname-mismatch", "obsolete-protocol"]
+    assert all("[2001:db8::1]:443" in issue.description for issue in issues)
+
+
 def test_hostname_matching_covers_names_beyond_the_stored_list() -> None:
     names = tuple(f"host{index}.example.com" for index in range(150))
     der, _ = _certificate(dns_names=names)
