@@ -810,7 +810,7 @@ def _analyze_tlscheck(
         title=f"TLS check — {target}"[:200],
         summary=evidence_summary,
         # The decoded description is what an operator reads; the raw probe output is DER.
-        content=json.dumps(parsed, ensure_ascii=False, indent=2),
+        content=json.dumps({"not_checked": missing, **parsed}, ensure_ascii=False, indent=2),
         source="run:tlscheck",
         created_by=actor,
         run_id=run_id,

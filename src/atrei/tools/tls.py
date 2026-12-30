@@ -124,10 +124,15 @@ def decode_certificate(der: bytes, host: str) -> dict[str, Any]:
         }
 
 
-def _matches(host: str, dns_names: list[str], ip_addresses: list[str]) -> bool:
-    """RFC 6125 matching against subject alternative names only (no common-name fallback)."""
+def _matches(host: str, dns_names: list[str], ip_addresses: list[str]) -> bool | None:
+    """RFC 6125 matching against subject alternative names only (no common-name fallback).
+
+    ``None`` means there is nothing to compare: an IP target and no IP address SAN.
+    """
     ip = try_parse_ip(host)
     if ip is not None:
+        if not ip_addresses:
+            return None
         return any(try_parse_ip(value) == ip for value in ip_addresses)
     name = host.lower().rstrip(".")
     _, _, parent = name.partition(".")
@@ -184,8 +189,11 @@ def parse_probe_output(stdout: str) -> dict[str, Any]:
 def unchecked(result: Mapping[str, Any]) -> list[str]:
     """Name the checks that did not complete, so that their silence is not read as clean."""
     missing: list[str] = []
-    if not isinstance(result.get("certificate"), dict):
+    certificate = result.get("certificate")
+    if not isinstance(certificate, dict):
         missing.append("certificate")
+    elif certificate.get("hostname_match") is None:
+        missing.append("host name (IP target and the certificate has no IP SAN)")
     verification = result.get("verification")
     if not isinstance(verification, dict) or verification.get("trusted") is None:
         missing.append("chain trust")

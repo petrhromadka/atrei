@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import importlib.util
+import ipaddress
 import itertools
 import json
 import socket
@@ -28,6 +29,7 @@ from atrei.config import Settings
 from atrei.db.models import Evidence, Finding
 from atrei.policy.engine import PolicyEngine
 from atrei.services.analyzers import analyze_run
+from atrei.services.evidence import read_evidence_content
 from atrei.services.runs import RunConflict, plan_run, task_output_paths
 from atrei.tools.catalog import build_invocation, parse_output
 from atrei.tools.tls import assess, parse_probe_output
@@ -43,6 +45,7 @@ def _certificate(
     key: Any = None,
     days_before: int = 10,
     days_after: int = 365,
+    ip_addresses: tuple[str, ...] = (),
 ) -> tuple[bytes, Any]:
     key = key or ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
@@ -56,7 +59,10 @@ def _certificate(
         .not_valid_before(now - timedelta(days=days_before))
         .not_valid_after(now + timedelta(days=days_after))
         .add_extension(
-            x509.SubjectAlternativeName([x509.DNSName(value) for value in dns_names]),
+            x509.SubjectAlternativeName(
+                [x509.DNSName(value) for value in dns_names]
+                + [x509.IPAddress(ipaddress.ip_address(value)) for value in ip_addresses]
+            ),
             critical=False,
         )
     )
@@ -249,7 +255,6 @@ def test_key_signature_and_protocol_problems() -> None:
         ("a.b.example.com", ("*.example.com",), False),
         ("example.com", ("*.com",), False),
         ("example.com", ("other.test",), False),
-        ("10.20.0.5", ("10.20.0.5",), False),  # an IP needs an IP SAN, not a DNS one
     ],
 )
 def test_hostname_matching(host: str, names: tuple[str, ...], matches: bool) -> None:
@@ -257,6 +262,46 @@ def test_hostname_matching(host: str, names: tuple[str, ...], matches: bool) -> 
     result = parse_probe_output(_probe_output(der, host=host))
     assert result["certificate"]["hostname_match"] is matches
     assert ("hostname-mismatch" in [issue.key for issue in assess(result)]) is not matches
+
+
+@pytest.mark.parametrize(
+    ("ip_sans", "issues", "name_not_checked"),
+    [
+        (("10.20.0.5",), [], False),
+        (("10.20.0.6",), ["hostname-mismatch"], False),
+        ((), [], True),  # a DNS SAN spelling the address does not count either
+    ],
+)
+def test_ip_target_name_check_needs_an_ip_san(
+    db_env: tuple[Settings, sessionmaker[Session]],
+    ip_sans: tuple[str, ...],
+    issues: list[str],
+    name_not_checked: bool,
+) -> None:
+    settings, factory = db_env
+    der, _ = _certificate(dns_names=("10.20.0.5",), ip_addresses=ip_sans)
+    stdout = _probe_output(
+        der,
+        host="10.20.0.5",
+        protocols=dict.fromkeys(("TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3"), "rejected"),
+    )
+    assert _issues(stdout) == issues
+    with factory() as db:
+        run, _ = run_with_task(
+            db,
+            engagement_row(db, allowed_tools=["tlscheck"]),
+            tool="tlscheck",
+            target="10.20.0.5:443",
+            result=parse_output("tlscheck", stdout),
+        )
+        run_id = run.id
+    analyze_run(factory, settings, run_id)
+    reason = "host name (IP target and the certificate has no IP SAN)"
+    with factory() as db:
+        evidence = db.scalars(select(Evidence)).one()
+        assert evidence.summary.endswith(f"; not checked: {reason}") is name_not_checked
+        content = json.loads(read_evidence_content(settings.evidence_dir, evidence))
+        assert content["not_checked"] == ([reason] if name_not_checked else [])
 
 
 def test_hostname_matching_covers_names_beyond_the_stored_list() -> None:
@@ -365,6 +410,21 @@ def _serve(handler: Any) -> Iterator[int]:
         listener.close()
 
 
+def _server_context(directory: Path, der: bytes, key: Any) -> ssl.SSLContext:
+    pem = x509.load_der_x509_certificate(der).public_bytes(serialization.Encoding.PEM)
+    (directory / "server.pem").write_bytes(
+        pem
+        + key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(directory / "server.pem")
+    return context
+
+
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
 @pytest.mark.parametrize(
     ("client_certificate", "minimum", "maximum", "accepted"),
@@ -387,20 +447,10 @@ def test_probe_reports_certificate_trust_and_protocols_through_connect(
     monkeypatch.setattr(probe, "RATE_LIMIT_PAUSE", 0.01)
     attempts = itertools.count(1)
     der, key = _certificate()
-    pem = x509.load_der_x509_certificate(der).public_bytes(serialization.Encoding.PEM)
-    (tmp_path / "server.pem").write_bytes(
-        pem
-        + key.private_bytes(
-            serialization.Encoding.PEM,
-            serialization.PrivateFormat.PKCS8,
-            serialization.NoEncryption(),
-        )
-    )
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context = _server_context(tmp_path, der, key)
     context.set_ciphers("DEFAULT:@SECLEVEL=0")
     context.minimum_version = ssl.TLSVersion[minimum]
     context.maximum_version = ssl.TLSVersion[maximum]
-    context.load_cert_chain(tmp_path / "server.pem")
     if client_certificate:
         context.verify_mode = ssl.CERT_REQUIRED
         context.load_verify_locations(tmp_path / "server.pem")
@@ -447,6 +497,42 @@ def test_probe_reports_certificate_trust_and_protocols_through_connect(
     }
     # Handshakes only: nothing was ever written through an established connection.
     assert all(request == b"" for request in requests)
+
+
+def test_probe_fails_the_task_when_tls13_breaks_off_after_the_certificate(
+    probe: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    context = _server_context(tmp_path, *_certificate())
+
+    def tls_server(connection: socket.socket) -> None:
+        with contextlib.suppress(OSError):
+            context.wrap_socket(connection, server_side=True).close()
+
+    with _serve(tls_server) as server_port:
+
+        def proxy(connection: socket.socket) -> None:
+            with (
+                connection,
+                socket.create_connection(("127.0.0.1", server_port)) as upstream,
+                upstream.makefile("rb") as records,
+            ):
+                head = b""
+                while b"\r\n\r\n" not in head:
+                    head += connection.recv(1024)
+                connection.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                upstream.sendall(connection.recv(65536))
+                # ServerHello, ChangeCipherSpec, EncryptedExtensions, Certificate: then cut.
+                for _ in range(4):
+                    header = records.read(5)
+                    connection.sendall(header + records.read(int.from_bytes(header[3:], "big")))
+                connection.shutdown(socket.SHUT_WR)
+                while connection.recv(65536):
+                    pass
+
+        with _serve(proxy) as proxy_port:
+            argv = ["--proxy", f"127.0.0.1:{proxy_port}", "--host", "example.com", "--port", "443"]
+            assert probe.main(argv) == 1
+    assert capsys.readouterr().out == ""
 
 
 def test_probe_does_not_read_an_unreachable_gateway_as_a_rejected_version(

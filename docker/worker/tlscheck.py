@@ -155,7 +155,8 @@ class Probe:
                 version = tls.version()
         except OSError:
             message = received.get(CERTIFICATE)
-            if message is None:
+            # TLS 1.3 has no ServerHelloDone and lays out its Certificate message differently.
+            if message is None or SERVER_HELLO_DONE not in received:
                 raise
             # Header (4), list length (3), then the leaf's length (3) and DER.
             der = message[10 : 10 + int.from_bytes(message[7:10], "big")]
