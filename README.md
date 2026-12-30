@@ -271,11 +271,11 @@ flowchart LR
   (`http_exchange`, `crawl_result`, `nuclei_match`, path-template matching `/users/{id}` ↔
   `/users/42`) and marks each endpoint `tested` or `gap` with evidence/finding counts, max severity
   and coverage percentage.
-- **Safe OAST correlation**: per-engagement random tokens (`atrei oast create` or API), public
-  `GET/POST /api/v1/oast/callback/<token>` relay (fixed header subset, 32 KB body cap, redaction,
-  CSRF-exempt, unknown `404`, expired `410`, minimal status responses) storing callbacks as
-  content-addressed `oast_callback` evidence; proves findings with `proof_requirement:
-  "oast_callback"`.
+- **Safe OAST correlation**: per-engagement random tokens (console OAST callbacks panel,
+  `atrei oast create` or API), public `GET/POST /api/v1/oast/callback/<token>` relay (fixed header
+  subset, 32 KB body cap, redaction, CSRF-exempt, unknown `404`, expired `410`, minimal status
+  responses) storing callbacks as content-addressed `oast_callback` evidence; proves findings with
+  `proof_requirement: "oast_callback"`.
 - **Retest**: `POST /api/v1/findings/{id}/retest` (or **Run retest** in the console) schedules a
   scoped sandbox run with the finding's source tool on its asset through the normal policy path;
   manual findings without an adapter are refused (`409`/`422`).
