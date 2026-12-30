@@ -119,13 +119,13 @@ the `nmap-proxied` wrapper) and the gateway IP as the worker's DNS server.
 `tlscheck` reports only what it saw: the leaf certificate (DER), the verdict of the worker's public
 trust store and which of TLS 1.0-1.3 the server accepts (a server that demands a client certificate
 is judged by what it sent before refusing the handshake). An IP target is name-checked only against
-IP address SANs; a certificate without any leaves the name listed as not checked. `tools/tls.py` decodes the certificate
-offline and applies the deterministic rules; certificate fields are server-controlled, so they are
-stripped of control characters and length-capped, and finding text never quotes them. A rate-limited
-tunnel is retried until the probe deadline, and the evidence summary names any check that did not
-complete. The gateway
-resolves the name itself and connects to one address per tunnel, so a host with several addresses
-is checked on the address the gateway picks.
+IP address SANs; a certificate without any leaves the name listed as not checked. `tools/tls.py`
+decodes the certificate offline and applies the deterministic rules; certificate fields are
+server-controlled, so they are stripped of control characters and length-capped, and finding text
+never quotes certificate names. A rate-limited tunnel is retried until the probe deadline, and the
+evidence summary names any check that did not complete. The gateway resolves the name itself and
+connects to one address per tunnel, so a host with several addresses is checked on the address the
+gateway picks.
 
 ### Evidence, findings and reports (`src/atrei/redaction.py`, `findings/`, `reports/`, `services/{evidence,findings,analyzers,reports}.py`) — implemented in M2
 
@@ -369,7 +369,7 @@ Typer application:
 | Sandbox runner | M1 ✅ | One container per task; non-root user, read-only root filesystem, dropped capabilities, memory/CPU/PID limits, per-run internal network with no external route |
 | Egress gateway | M1 ✅ | Only network path out of sandboxes; enforces engagement scope, port allowlist, DNS pinning and metadata-IP blocking, rate limits and logs every decision |
 | Baseline recon | M1 ✅ | `subfinder`, `dig`, `nmap` safe TCP connect over allowed ports, `httpx`, `katana`, `curl` — all subject to policy, gateway and rate limits |
-| Safe active checks | M2 ✅ | Bundled non-destructive `nuclei` templates (fixed GET probes), deterministic HTTP header/cookie and exposure analysis; deeper checks (safe `sqlmap` modes, TLS inspection, OAST) remain M4 |
+| Safe active checks | M2 ✅ | Bundled non-destructive `nuclei` templates (fixed GET probes), deterministic HTTP header/cookie and exposure analysis; `tlscheck` TLS inspection (added after 1.0); deeper checks (safe `sqlmap` modes, OAST) remain M4 |
 | Evidence & findings | M2 ✅ | Content-addressed redacted evidence, CWE/CVSS findings, dedupe, proof-gated `verified` rule, history and triage |
 | Reports | M2 ✅ / M5 | Czech/English self-contained HTML + JSON snapshots (M2); Markdown/SARIF exports and docs (M5) |
 | Agent runtime | M3 ✅ | `goals → planner → (policy / approvals) → sandbox steps → reporter`; OpenAI/Anthropic/Ollama/OpenAI-compatible/mock providers with encrypted keys, failover and rotation; budgets on by default, fail closed; approval queue; append-only timeline and audit |

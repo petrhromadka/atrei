@@ -183,8 +183,7 @@ flowchart LR
   PEM private keys, URL userinfo and secret query/JSON/`.env` assignments are replaced with
   `[REDACTED]` before hashing evidence.
 - **Proof-gated verification**: `verified` only with linked `proof` evidence of the required kind
-  (`http_exchange`, `nuclei_match`, `port_scan`, `oast_callback`, see the evidence table below); the
-  API returns `409` for `verified` without proof.
+  (see the evidence table below); the API returns `409` for `verified` without proof.
 
 ### Sandboxed recon and safe-active checks
 
