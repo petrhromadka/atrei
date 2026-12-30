@@ -333,6 +333,26 @@ def test_probe_output_is_parsed_defensively() -> None:
     assert "\x1b" not in subject and "\n" not in subject
 
 
+@pytest.mark.parametrize(
+    ("trusted", "code", "issues"),
+    [
+        (False, 18, ["self-signed"]),
+        (False, 10, ["untrusted-chain"]),  # no decoded dates to explain an expiry
+        (False, 20, ["untrusted-chain"]),
+        (True, 0, []),
+        (None, None, []),
+    ],
+)
+def test_trust_verdict_survives_an_undecodable_certificate(
+    trusted: bool | None, code: int | None, issues: list[str]
+) -> None:
+    der, _ = _certificate(dns_names=("san-name.test",))
+    der = der.replace(b"san-name.test", b"san-nam\xff.test")
+    result = parse_probe_output(_probe_output(der, trusted=trusted, code=code))
+    assert "certificate_error" in result and "certificate" not in result
+    assert [issue.key for issue in assess(result)] == issues
+
+
 # --------------------------------------------------------------------------- findings
 
 

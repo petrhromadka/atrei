@@ -211,8 +211,11 @@ def assess(result: Mapping[str, Any], *, now: datetime | None = None) -> list[Tl
     endpoint = host_port(str(result.get("host")), str(result.get("port")))
     issues: list[TlsIssue] = []
     certificate = result.get("certificate")
-    if isinstance(certificate, dict):
-        issues.extend(_certificate_issues(endpoint, certificate, result, now))
+    issues.extend(
+        _certificate_issues(
+            endpoint, certificate if isinstance(certificate, dict) else {}, result, now
+        )
+    )
 
     protocols = result.get("protocols")
     accepted = [
@@ -245,52 +248,54 @@ def _certificate_issues(
     now: datetime,
 ) -> list[TlsIssue]:
     issues: list[TlsIssue] = []
-    not_before = datetime.fromisoformat(certificate["not_before"])
-    not_after = datetime.fromisoformat(certificate["not_after"])
-    expired = now > not_after
-    not_yet_valid = now < not_before
-    if expired:
-        issues.append(
-            TlsIssue(
-                key="expired",
-                title="Expired TLS certificate",
-                cwe_id=298,
-                cvss_vector=_VECTOR_MEDIUM,
-                description=(
-                    f"The certificate presented by {endpoint} expired on "
-                    f"{not_after.date().isoformat()}."
-                ),
-                remediation="Renew the certificate and automate renewal.",
+    expired = not_yet_valid = False
+    if certificate:
+        not_before = datetime.fromisoformat(certificate["not_before"])
+        not_after = datetime.fromisoformat(certificate["not_after"])
+        expired = now > not_after
+        not_yet_valid = now < not_before
+        if expired:
+            issues.append(
+                TlsIssue(
+                    key="expired",
+                    title="Expired TLS certificate",
+                    cwe_id=298,
+                    cvss_vector=_VECTOR_MEDIUM,
+                    description=(
+                        f"The certificate presented by {endpoint} expired on "
+                        f"{not_after.date().isoformat()}."
+                    ),
+                    remediation="Renew the certificate and automate renewal.",
+                )
             )
-        )
-    elif not_yet_valid:
-        issues.append(
-            TlsIssue(
-                key="not-yet-valid",
-                title="TLS certificate is not valid yet",
-                cwe_id=298,
-                cvss_vector=_VECTOR_MEDIUM,
-                description=(
-                    f"The certificate presented by {endpoint} only becomes valid on "
-                    f"{not_before.date().isoformat()}."
-                ),
-                remediation="Deploy a currently valid certificate and check server clocks.",
+        elif not_yet_valid:
+            issues.append(
+                TlsIssue(
+                    key="not-yet-valid",
+                    title="TLS certificate is not valid yet",
+                    cwe_id=298,
+                    cvss_vector=_VECTOR_MEDIUM,
+                    description=(
+                        f"The certificate presented by {endpoint} only becomes valid on "
+                        f"{not_before.date().isoformat()}."
+                    ),
+                    remediation="Deploy a currently valid certificate and check server clocks.",
+                )
             )
-        )
-    elif not_after - now <= EXPIRY_WARNING:
-        issues.append(
-            TlsIssue(
-                key="expiring",
-                title="TLS certificate expires soon",
-                cwe_id=298,
-                cvss_vector=_VECTOR_LOW,
-                description=(
-                    f"The certificate presented by {endpoint} expires on "
-                    f"{not_after.date().isoformat()}."
-                ),
-                remediation="Renew the certificate before it expires and automate renewal.",
+        elif not_after - now <= EXPIRY_WARNING:
+            issues.append(
+                TlsIssue(
+                    key="expiring",
+                    title="TLS certificate expires soon",
+                    cwe_id=298,
+                    cvss_vector=_VECTOR_LOW,
+                    description=(
+                        f"The certificate presented by {endpoint} expires on "
+                        f"{not_after.date().isoformat()}."
+                    ),
+                    remediation="Renew the certificate before it expires and automate renewal.",
+                )
             )
-        )
 
     verification = result.get("verification")
     verification = verification if isinstance(verification, dict) else {}
