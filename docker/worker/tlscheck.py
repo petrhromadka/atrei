@@ -99,6 +99,7 @@ def _context(*, verify: bool, version: ssl.TLSVersion | None = None) -> ssl.SSLC
     # Security level 0 lets the probe talk to servers with legacy protocols or weak keys, which
     # is what it has to report. Nothing but the handshake crosses these connections.
     context.set_ciphers("DEFAULT:@SECLEVEL=0")
+    context.options |= ssl.OP_LEGACY_SERVER_CONNECT
     context.minimum_version = version or ssl.TLSVersion.TLSv1
     if version is not None:
         context.maximum_version = version

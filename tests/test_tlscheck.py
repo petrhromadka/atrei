@@ -433,13 +433,33 @@ def _server_context(directory: Path, der: bytes, key: Any) -> ssl.SSLContext:
     return context
 
 
+def _strip_renegotiation_info(source: socket.socket, sink: socket.socket) -> None:
+    """Make the server's first record look like one from before RFC 5746."""
+    header = source.recv(5, socket.MSG_WAITALL)
+    body = source.recv(int.from_bytes(header[3:], "big"), socket.MSG_WAITALL)
+    if header[0] == 22 and body[0] == 2:  # ServerHello
+        # Message header, version and random; then session id, cipher and compression.
+        start = 39 + body[38] + 3
+        rest, kept = body[start + 2 :], b""
+        while rest:
+            size = 4 + int.from_bytes(rest[2:4], "big")
+            if rest[:2] != b"\xff\x01":
+                kept += rest[:size]
+            rest = rest[size:]
+        hello = body[4:start] + len(kept).to_bytes(2, "big") + kept
+        body = b"\x02" + len(hello).to_bytes(3, "big") + hello
+    sink.sendall(header[:3] + len(body).to_bytes(2, "big") + body)
+
+
 @pytest.mark.filterwarnings("ignore::DeprecationWarning")
 @pytest.mark.parametrize(
-    ("client_certificate", "minimum", "maximum", "accepted"),
+    ("client_certificate", "secure_renegotiation", "minimum", "maximum", "accepted"),
     [
-        (False, "TLSv1_2", "TLSv1_3", {"TLSv1.2", "TLSv1.3"}),
+        (False, True, "TLSv1_2", "TLSv1_3", {"TLSv1.2", "TLSv1.3"}),
         # Every handshake fails on the missing client certificate, after the server's flight.
-        (True, "TLSv1", "TLSv1_2", {"TLSv1", "TLSv1.1", "TLSv1.2"}),
+        (True, True, "TLSv1", "TLSv1_2", {"TLSv1", "TLSv1.1", "TLSv1.2"}),
+        # An RFC 5746-less server. Rewriting its hello also breaks the end of the handshake.
+        (False, False, "TLSv1", "TLSv1_2", {"TLSv1", "TLSv1.1", "TLSv1.2"}),
     ],
 )
 def test_probe_reports_certificate_trust_and_protocols_through_connect(
@@ -448,6 +468,7 @@ def test_probe_reports_certificate_trust_and_protocols_through_connect(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
     client_certificate: bool,
+    secure_renegotiation: bool,
     minimum: str,
     maximum: str,
     accepted: set[str],
@@ -487,7 +508,13 @@ def test_probe_reports_certificate_trust_and_protocols_through_connect(
                     return
                 with socket.create_connection(("127.0.0.1", server_port)) as upstream:
                     connection.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-                    back = threading.Thread(target=_pipe, args=(upstream, connection), daemon=True)
+
+                    def relay_back() -> None:
+                        if not secure_renegotiation:
+                            _strip_renegotiation_info(upstream, connection)
+                        _pipe(upstream, connection)
+
+                    back = threading.Thread(target=relay_back, daemon=True)
                     back.start()
                     _pipe(connection, upstream)
                     back.join(timeout=5)
