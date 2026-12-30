@@ -14,6 +14,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { OastPanel } from "../components/OastPanel";
 import { useToast } from "../components/Toast";
 import { PageHeader } from "../components/ui";
 import {
@@ -960,6 +961,8 @@ export function FindingsPage({ initialEngagementId = null }: { initialEngagement
           </>
         )}
       </section>
+
+      <OastPanel key={engagementId} engagementId={engagementId} />
     </>
   );
 }
