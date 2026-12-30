@@ -84,7 +84,7 @@ def _directly_self_signed(certificate: x509.Certificate) -> bool:
     return True
 
 
-def decode_certificate(der: bytes) -> dict[str, Any]:
+def decode_certificate(der: bytes, host: str) -> dict[str, Any]:
     """Decode a DER certificate into a JSON-safe description. Raises ``ValueError``."""
     with warnings.catch_warnings():
         # Malformed-but-parsable server certificates only trigger library warnings.
@@ -97,8 +97,8 @@ def decode_certificate(der: bytes) -> dict[str, Any]:
         except x509.ExtensionNotFound:
             pass
         else:
-            dns_names = [_clean(name) for name in san.get_values_for_type(x509.DNSName)]
-            ip_addresses = [_clean(ip) for ip in san.get_values_for_type(x509.IPAddress)]
+            dns_names = san.get_values_for_type(x509.DNSName)
+            ip_addresses = [str(ip) for ip in san.get_values_for_type(x509.IPAddress)]
         try:
             key_type, key_bits = _public_key(certificate)
         except Exception:  # unsupported key algorithm
@@ -113,8 +113,9 @@ def decode_certificate(der: bytes) -> dict[str, Any]:
             "serial_number": format(certificate.serial_number, "x")[:64],
             "not_before": certificate.not_valid_before_utc.isoformat(),
             "not_after": certificate.not_valid_after_utc.isoformat(),
-            "dns_names": dns_names[:MAX_SANS],
-            "ip_addresses": ip_addresses[:MAX_SANS],
+            "dns_names": [_clean(name) for name in dns_names[:MAX_SANS]],
+            "ip_addresses": [_clean(ip) for ip in ip_addresses[:MAX_SANS]],
+            "hostname_match": _matches(host, dns_names, ip_addresses),
             "key_type": key_type,
             "key_bits": key_bits,
             "signature_hash": signature_hash.name if signature_hash else None,
@@ -174,15 +175,26 @@ def parse_probe_output(stdout: str) -> dict[str, Any]:
             name: protocols[name] for name in PROTOCOLS if protocols.get(name) in PROTOCOL_STATES
         }
     try:
-        certificate = decode_certificate(der)
+        result["certificate"] = decode_certificate(der, host)
     except Exception as exc:  # hostile certificates must not break run finalization
         result["certificate_error"] = _clean(exc, 200)
-    else:
-        certificate["hostname_match"] = _matches(
-            host, certificate["dns_names"], certificate["ip_addresses"]
-        )
-        result["certificate"] = certificate
     return result
+
+
+def unchecked(result: Mapping[str, Any]) -> list[str]:
+    """Name the checks that did not complete, so that their silence is not read as clean."""
+    missing: list[str] = []
+    if not isinstance(result.get("certificate"), dict):
+        missing.append("certificate")
+    verification = result.get("verification")
+    if not isinstance(verification, dict) or verification.get("trusted") is None:
+        missing.append("chain trust")
+    protocols = result.get("protocols")
+    protocols = protocols if isinstance(protocols, dict) else {}
+    missing.extend(
+        name for name in PROTOCOLS if protocols.get(name) not in ("accepted", "rejected")
+    )
+    return missing
 
 
 def assess(result: Mapping[str, Any], *, now: datetime | None = None) -> list[TlsIssue]:

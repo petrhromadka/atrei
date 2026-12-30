@@ -52,8 +52,9 @@ def _server_name(host: str) -> str | None:
 
 def _open_tunnel(proxy: tuple[str, int], host: str, port: int, timeout: float) -> socket.socket:
     authority = _authority(host, port)
-    sock = socket.create_connection(proxy, timeout=timeout)
+    sock = None
     try:
+        sock = socket.create_connection(proxy, timeout=timeout)
         sock.sendall(f"CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n".encode("ascii"))
         head = b""
         # One byte at a time so that nothing belonging to the tunnel is consumed here.
@@ -73,8 +74,12 @@ def _open_tunnel(proxy: tuple[str, int], host: str, port: int, timeout: float) -
                 body += chunk
             detail = " ".join(body.decode("utf-8", errors="replace").split())
             raise TunnelError(f"CONNECT {authority} returned {status}: {detail}", status=status)
-    except BaseException:
-        sock.close()
+    except BaseException as exc:
+        if sock is not None:
+            sock.close()
+        # A failure to reach or talk to the gateway says nothing about the server.
+        if isinstance(exc, OSError):
+            raise TunnelError(f"CONNECT {authority} failed: {exc}") from exc
         raise
     return sock
 
@@ -103,18 +108,21 @@ class Probe:
         self.port = port
         self.deadline = time.monotonic() + DEADLINE_SECONDS
 
-    def handshake(self, context: ssl.SSLContext) -> ssl.SSLSocket:
-        remaining = self.deadline - time.monotonic()
-        if remaining <= 1.0:
-            raise TunnelError("probe deadline reached")
-        timeout = min(CONNECT_TIMEOUT, remaining)
-        try:
-            tunnel = _open_tunnel(self.proxy, self.host, self.port, timeout)
-        except TunnelError as exc:
-            if exc.status != 429:
-                raise
+    def tunnel(self) -> socket.socket:
+        while True:
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 1.0:
+                raise TunnelError("probe deadline reached")
+            timeout = min(CONNECT_TIMEOUT, remaining)
+            try:
+                return _open_tunnel(self.proxy, self.host, self.port, timeout)
+            except TunnelError as exc:
+                if exc.status != 429:
+                    raise
             time.sleep(RATE_LIMIT_PAUSE)
-            tunnel = _open_tunnel(self.proxy, self.host, self.port, timeout)
+
+    def handshake(self, context: ssl.SSLContext) -> ssl.SSLSocket:
+        tunnel = self.tunnel()
         try:
             return context.wrap_socket(tunnel, server_hostname=_server_name(self.host))
         except BaseException:

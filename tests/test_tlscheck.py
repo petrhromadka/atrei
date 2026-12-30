@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import importlib.util
+import itertools
 import json
 import socket
 import ssl
@@ -258,6 +259,15 @@ def test_hostname_matching(host: str, names: tuple[str, ...], matches: bool) -> 
     assert ("hostname-mismatch" in [issue.key for issue in assess(result)]) is not matches
 
 
+def test_hostname_matching_covers_names_beyond_the_stored_list() -> None:
+    names = tuple(f"host{index}.example.com" for index in range(150))
+    der, _ = _certificate(dns_names=names)
+    result = parse_probe_output(_probe_output(der, host="host120.example.com"))
+    assert result["certificate"]["hostname_match"] is True
+    assert len(result["certificate"]["dns_names"]) == 100
+    assert assess(result) == []
+
+
 def test_probe_output_is_parsed_defensively() -> None:
     for garbage in ("", "not json", "[]", '{"host": "x"}', '{"host":"x","port":1,"certificate":1}'):
         assert parse_output("tlscheck", garbage) == {}
@@ -300,6 +310,9 @@ def test_run_analysis_creates_verified_deduplicated_findings(
     assert (second.findings_created, second.findings_updated) == (0, 4)
     with factory() as db:
         assert {row.kind for row in db.scalars(select(Evidence))} == {"tls_certificate"}
+        assert {row.summary for row in db.scalars(select(Evidence))} == {
+            "4 TLS issue(s) on example.com:443; not checked: TLSv1.1, TLSv1.2, TLSv1.3"
+        }
         findings = {row.title: row for row in db.scalars(select(Finding))}
         expired = findings["Expired TLS certificate"]
         assert expired.status == "verified" and expired.severity == "medium"
@@ -353,8 +366,13 @@ def _serve(handler: Any) -> Iterator[int]:
 
 
 def test_probe_reports_certificate_trust_and_protocols_through_connect(
-    probe: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    probe: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(probe, "RATE_LIMIT_PAUSE", 0.01)
+    attempts = itertools.count(1)
     der, key = _certificate()
     pem = x509.load_der_x509_certificate(der).public_bytes(serialization.Encoding.PEM)
     (tmp_path / "server.pem").write_bytes(
@@ -385,6 +403,10 @@ def test_probe_reports_certificate_trust_and_protocols_through_connect(
                 while b"\r\n\r\n" not in head:
                     head += connection.recv(1024)
                 assert head.startswith(b"CONNECT example.com:443 HTTP/1.1\r\n")
+                # Every tunnel is rate limited twice before it is let through.
+                if next(attempts) % 3:
+                    connection.sendall(b"HTTP/1.1 429 Too Many Requests\r\n\r\n")
+                    return
                 with socket.create_connection(("127.0.0.1", server_port)) as upstream:
                     connection.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                     back = threading.Thread(target=_pipe, args=(upstream, connection), daemon=True)
@@ -404,6 +426,16 @@ def test_probe_reports_certificate_trust_and_protocols_through_connect(
     assert result["protocols"]["TLSv1"] == "rejected"
     # Handshakes only: nothing was ever written through an established connection.
     assert all(request == b"" for request in requests)
+
+
+def test_probe_does_not_read_an_unreachable_gateway_as_a_rejected_version(
+    probe: ModuleType,
+) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        closed_port = listener.getsockname()[1]
+    assert probe.Probe(("127.0.0.1", closed_port), "example.com", 443).protocol("TLSv1") == (
+        "untested"
+    )
 
 
 def test_probe_fails_the_task_when_the_gateway_denies_the_tunnel(

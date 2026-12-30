@@ -119,7 +119,9 @@ the `nmap-proxied` wrapper) and the gateway IP as the worker's DNS server.
 `tlscheck` reports only what it saw: the leaf certificate (DER), the verdict of the worker's public
 trust store and which of TLS 1.0-1.3 the server accepts. `tools/tls.py` decodes the certificate
 offline and applies the deterministic rules; certificate fields are server-controlled, so they are
-stripped of control characters and length-capped, and finding text never quotes them. The gateway
+stripped of control characters and length-capped, and finding text never quotes them. A rate-limited
+tunnel is retried until the probe deadline, and the evidence summary names any check that did not
+complete. The gateway
 resolves the name itself and connects to one address per tunnel, so a host with several addresses
 is checked on the address the gateway picks.
 

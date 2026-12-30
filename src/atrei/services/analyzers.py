@@ -36,7 +36,7 @@ from atrei.redaction import redact_text
 from atrei.services.evidence import store_evidence
 from atrei.services.findings import create_or_update_finding, make_dedupe_key
 from atrei.services.runs import read_text_capped, task_output_paths
-from atrei.tools.tls import assess
+from atrei.tools.tls import assess, unchecked
 
 _STATUS_LINE = re.compile(r"^HTTP/\d(?:\.\d)?\s+(\d{3})([^\r\n]*)$", re.MULTILINE)
 _GATEWAY_BLOCK_MARKER = "blocked_by_atrei_gateway"
@@ -798,13 +798,17 @@ def _analyze_tlscheck(
     issues = assess(parsed)
     certificate = parsed.get("certificate")
     subject = certificate.get("subject") if isinstance(certificate, dict) else None
+    evidence_summary = f"{len(issues)} TLS issue(s) on {target}"
+    missing = unchecked(parsed)
+    if missing:
+        evidence_summary += f"; not checked: {', '.join(missing)}"
     evidence = store_evidence(
         db,
         evidence_dir=settings.evidence_dir,
         engagement_id=engagement_id,
         kind="tls_certificate",
         title=f"TLS check — {target}"[:200],
-        summary=f"{len(issues)} TLS issue(s) on {target}",
+        summary=evidence_summary,
         # The decoded description is what an operator reads; the raw probe output is DER.
         content=json.dumps(parsed, ensure_ascii=False, indent=2),
         source="run:tlscheck",
