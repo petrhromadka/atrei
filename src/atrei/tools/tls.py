@@ -229,7 +229,7 @@ def assess(result: Mapping[str, Any], *, now: datetime | None = None) -> list[Tl
                 cwe_id=327,
                 cvss_vector=_VECTOR_LOW,
                 description=(
-                    f"{endpoint} completed a handshake using {versions}. These versions are "
+                    f"{endpoint} agreed to use {versions}. These versions are "
                     "deprecated (RFC 8996) and lack modern cryptographic protections."
                 ),
                 remediation="Disable TLS 1.0 and 1.1 and require TLS 1.2 or newer.",
