@@ -221,11 +221,16 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
-    result["host"] = args.host
-    result["port"] = args.port
-    result["verification"] = probe.verification()
-    result["protocols"] = {name.replace("_", "."): probe.protocol(name) for name in PROTOCOLS}
-    print(json.dumps(result, separators=(",", ":")))
+    report = {
+        "host": args.host,
+        "port": args.port,
+        "negotiated": result["negotiated"],
+        "verification": probe.verification(),
+        "protocols": {name.replace("_", "."): probe.protocol(name) for name in PROTOCOLS},
+        # Last: the agent's reporter reads only the head of a step's output.
+        "certificate": result["certificate"],
+    }
+    print(json.dumps(report, separators=(",", ":")))
     return 0
 
 

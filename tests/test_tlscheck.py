@@ -523,7 +523,10 @@ def test_probe_reports_certificate_trust_and_protocols_through_connect(
             argv = ["--proxy", f"127.0.0.1:{proxy_port}", "--host", "example.com", "--port", "443"]
             assert probe.main(argv) == 0
 
-    result = parse_probe_output(capsys.readouterr().out)
+    output = capsys.readouterr().out
+    # Readers of a truncated head (the agent's reporter) must not get only base64.
+    assert list(json.loads(output))[-1] == "certificate"
+    result = parse_probe_output(output)
     assert result["certificate"]["dns_names"] == ["example.com"]
     assert result["verification"]["trusted"] is client_certificate
     assert result["protocols"] == {
